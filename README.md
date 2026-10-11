@@ -1,6 +1,6 @@
 # ChatGPT Usage Widget for Windows
 
-A slim, always-on-top C#/.NET 8 WPF widget for the ChatGPT Work/Codex allowance. Version 1.2 uses a 344 × 44 logical-pixel strip that alternates five-hour and weekly usage with fade transitions, with reduced background work. Original implementation; no third-party widget code was copied. This is an independent app, not an official OpenAI product.
+A slim, always-on-top C#/.NET 8 WPF widget for the ChatGPT Work/Codex allowance. Version 1.3 adds optional Windows autostart and restores the last position on the same monitor. The 344 × 44 logical-pixel strip alternates five-hour and weekly usage with fade transitions. Original implementation; no third-party widget code was copied. This is an independent app, not an official OpenAI product.
 
 ![Compact usage strip with sample values](assets/preview.png)
 
@@ -16,13 +16,14 @@ If Windows asks about this executable, it is a locally built, unsigned app. Sour
 
 ## Controls
 
-- Drag the ChatGPT title or empty border to reposition. Position saves after dragging. By default the strip sits over a blank area of the primary taskbar; horizontal position is adjustable by dragging. Disable the taskbar placement setting to float it anywhere.
+- Drag the ChatGPT title or empty border to reposition on any monitor. Monitor device name and physical-pixel offsets from its origin save immediately after dragging and restore when the widget restarts or ChatGPT reopens. Rearranging monitors preserves the relative position. A disconnected monitor gets a visible primary-monitor fallback without overwriting its saved preference; reconnecting restores it unless you drag to choose a new spot. Resolution changes clamp the strip within display bounds.
+- The taskbar option snaps the strip vertically only when you drop its center over a taskbar on that monitor. It does not keep pulling the strip to the primary monitor. With no saved position, the initial default is the primary taskbar. Disable taskbar snapping to leave it exactly where you drag it.
 - The `−` button hides the widget to the tray. Double-click the tray icon to show it.
 - The tray menu provides Show, Refresh, Open Usage, Settings, and Exit. Closing hides to the tray; Exit stops the widget and its polling.
 - Double-click the usage row, or choose Open Usage from the tray menu, to open `https://chatgpt.com/#settings/Usage`. This browser route is a best-effort shortcut: if ChatGPT opens its home page, select Settings → Usage manually.
 - Settings offers dark/light/system theme, 60/120/300/600-second refresh, notifications, a Codex executable override, taskbar placement, and a configurable rotation interval (default eight seconds). Each transition fades out for 250 ms, switches window, then fades in for 250 ms. Hover over the strip for refresh/error details. The screenshot's plan label, scope, remaining percentage, countdown, health label, and progress bar are retained in compact form.
-- **Windows autostart is disabled and its setting has been removed.** The widget removes its old Run registration if one exists. Launch the widget manually once per Windows session. A small hidden watcher checks every two seconds; the strip and tray icon appear only while a `ChatGPT.exe` desktop window is open, including when minimized. Background renderer processes without a desktop window do not count. This installed OpenAI desktop app uses that executable name.
-- Closing the ChatGPT window hides the strip and tray and stops polling; reopening it brings the strip back and refreshes immediately. The hidden watcher remains for the current session. If you explicitly hide the strip with `−`, it stays hidden until restored from the tray or the ChatGPT window closes and reopens. Choose Exit to stop the watcher. There is no automatic launch after a Windows restart.
+- Enable **Start with Windows** in Settings to run the watcher automatically at sign-in. The checkbox is off by default for new installations. A small hidden watcher checks every two seconds; the strip and tray icon appear only while a `ChatGPT.exe` desktop window is open, including when minimized. Background renderer processes without a desktop window do not count. This installed OpenAI desktop app uses that executable name.
+- Closing the ChatGPT window hides the strip and tray and stops polling; reopening it brings the strip back at its saved spot and refreshes immediately. The hidden watcher remains for the current session. If you explicitly hide the strip with `−`, it stays hidden until restored from the tray or the ChatGPT window closes and reopens. Choose Exit to stop the watcher for this session. Autostart remains enabled until you uncheck it in Settings.
 
 ## Taskbar integration
 
@@ -63,7 +64,7 @@ Three successful read-only probes completed in 0.63–0.77 seconds. Sampling the
 
 Preferences, position, and alert deduplication keys live at `%LOCALAPPDATA%\CustomUsageWidget\settings.json`. Alert keys contain the backend's opaque account identifier; no email, tokens, passwords, or full server responses are stored. Credentials remain managed by official Codex. Network requests are made by that local Codex process to OpenAI's services.
 
-The widget removes only its legacy `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CustomUsageWidget` value and never registers itself for Windows startup. To remove the app, choose Exit, delete its folder, and optionally delete the settings folder.
+Autostart writes only `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CustomUsageWidget`, with a quoted executable path. Keep the app in a permanent folder; launching it from a moved folder updates an enabled registration. To remove the app, uncheck Start with Windows, choose Exit, delete its folder, and optionally delete the settings folder. No administrator rights are required. Saved monitor names and offsets are local preferences and are not uploaded.
 
 ## Build
 
@@ -84,9 +85,10 @@ The folder-based portable distribution avoids executable self-extraction and is 
 ./bin/Release/net8.0-windows/UsageWidget.exe --ui-check preview.png
 ./bin/Release/net8.0-windows/UsageWidget.exe --ui-check --weekly weekly-preview.png
 ./bin/Release/net8.0-windows/UsageWidget.exe --preview --animation-check animation.txt
+./bin/Release/net8.0-windows/UsageWidget.exe --placement-check placement.txt
 ```
 
-`--self-test` covers 18 usage, threshold, and app-presence checks: response parsing, multi-bucket precedence, missing values, quota restrictions, percentage bounds, duration labeling, threshold boundaries, expiry, skipped thresholds, deduplication, reset rearming, disabled alerts, hiding while closed, displaying on launch, manual hiding, restoring, and rearming on relaunch. `--probe` reads live usage and writes only plan/percentages/restriction state; it does not write account identifiers or credentials. `--ui-check` renders sample values and exits; `--preview` opens the sample widget without polling or a tray icon. `--animation-check` verifies completion of the actual WPF fade/switch/fade transition and exits. In normal operation, only one instance runs.
+`--self-test` covers 25 usage, threshold, app-presence, and monitor-placement checks, including negative display coordinates, display ordering/rearrangement, missing/reconnected monitors, and resolution clamping. `--probe` reads live usage and writes only plan/percentages/restriction state; it does not write account identifiers or credentials. `--ui-check` renders sample values and exits; `--preview` opens the sample widget without polling or a tray icon. `--animation-check` verifies the actual WPF fade/switch/fade transition. `--placement-check` verifies native capture and serialized restore using a temporary window on every connected monitor, without changing saved preferences. In normal operation, only one instance runs.
 
 Build and tests passed, both compact window layouts were rendered and visually inspected, and a live Plus account read returned both requested windows. Real threshold balloons and the browser's handling of the Settings route need user-environment confirmation; notifications were not enabled during validation.
 

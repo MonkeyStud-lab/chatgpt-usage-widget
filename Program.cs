@@ -24,16 +24,34 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Contains("--self-test")) return SelfTests.Run(args);
+        if (args.Contains("--enable-autostart")) { var s = Settings.Load(); s.StartWithWindows = true; StartupRegistration.Apply(true); s.Save(); return 0; }
         if (args.Contains("--probe"))
         {
             try { var s = new UsageClient().ReadAsync(Settings.Load().CodexPath, CancellationToken.None).GetAwaiter().GetResult(); File.WriteAllText(args.Last(), $"Plan={s.Plan}; 5h remaining={s.FiveHour?.Remaining}; weekly remaining={s.Weekly?.Remaining}; blocked={s.Blocked}"); return 0; }
             catch (Exception e) { File.WriteAllText(args.Last(), e.GetType().Name + ": " + e.Message); return 1; }
         }
-        bool preview = args.Contains("--preview") || args.Contains("--ui-check");
+        bool preview = args.Contains("--preview") || args.Contains("--ui-check") || args.Contains("--placement-check");
         using var mutex = new Mutex(true, "Local\\CustomChatGPTUsageWidget", out var first);
         if (!first && !preview) return 0;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var window = new Widget(preview);
+        if (args.Contains("--placement-check")) window.Loaded += (_, _) => window.Dispatcher.BeginInvoke(new Action(() => {
+            try {
+                int tested = 0;
+                foreach (var screen in Forms.Screen.AllScreens) {
+                    var test = new Settings { Placement = new SavedPlacement(screen.DeviceName, 50, 50) };
+                    WindowPlacement.Restore(window, test);
+                    var captured = WindowPlacement.Capture(window)!;
+                    if (captured != test.Placement) throw new Exception("Initial monitor placement mismatch.");
+                    var persisted = System.Text.Json.JsonSerializer.Deserialize<SavedPlacement>(System.Text.Json.JsonSerializer.Serialize(captured));
+                    WindowPlacement.Restore(window, new Settings { Placement = new SavedPlacement(screen.DeviceName, 200, 150) });
+                    WindowPlacement.Restore(window, new Settings { Placement = persisted });
+                    if (WindowPlacement.Capture(window) != captured) throw new Exception("Restored placement mismatch.");
+                    tested++;
+                }
+                File.WriteAllText(args.Last(), $"PASS: native capture / serialized restore on {tested} connected monitor(s)"); app.Shutdown();
+            } catch (Exception e) { File.WriteAllText(args.Last(), "FAIL: " + e.Message); app.Shutdown(1); }
+        }), DispatcherPriority.ApplicationIdle);
         if (args.Contains("--weekly")) window.SetPreviewWindow(true);
         if (args.Contains("--animation-check")) window.Loaded += (_, _) => {
             window.RotateForTest();
@@ -78,7 +96,6 @@ public sealed class Widget : Window
     DateTimeOffset? updated;
     UsageSnapshot? snapshot;
     Drawing.Icon? trayIcon;
-    const string RunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     public Widget(bool preview)
     {
         this.preview = preview;
@@ -124,16 +141,17 @@ public sealed class Widget : Window
             countdownTimer.Interval = TimeSpan.FromSeconds(15); countdownTimer.Tick += (_, _) => Render();
             presenceTimer.Interval = TimeSpan.FromSeconds(2); presenceTimer.Tick += (_, _) => SyncPresence();
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         }
     }
     static Button Button(string text, Action action, string tip) { var b = new Button { Content = text, ToolTip = tip, Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(2, 0, 0, 0), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Cursor = Cursors.Hand }; b.Click += (_, _) => action(); return b; }
     public void StartMonitoring()
     {
-        // Retire the previous version's optional startup registration.
-        using var key = Registry.CurrentUser.OpenSubKey(RunKey, true); key?.DeleteValue("CustomUsageWidget", false);
+        try { StartupRegistration.Apply(settings.StartWithWindows); } catch { status.Text = "Could not update Windows autostart."; }
         presenceTimer.Start(); SyncPresence();
     }
     void OnPreferenceChanged(object sender, UserPreferenceChangedEventArgs args) { if (!exiting && settings.Theme == "System") Dispatcher.BeginInvoke(new Action(ApplyTheme)); }
+    void OnDisplayChanged(object? sender, EventArgs args) { if (!exiting) Dispatcher.BeginInvoke(new Action(PositionStrip)); }
     void SyncPresence()
     {
         bool changed = presence.Update(appMonitor.IsOpen());
@@ -143,7 +161,7 @@ public sealed class Widget : Window
         if (IsVisible) { if (!rotateTimer.IsEnabled) rotateTimer.Start(); if (!countdownTimer.IsEnabled) countdownTimer.Start(); }
         else { rotateTimer.Stop(); countdownTimer.Stop(); }
         if (changed) { refreshTimer.Start(); _ = Refresh(); }
-        if (settings.DockToTaskbar && IsVisible) PositionStrip();
+        if (IsVisible && !dragging) WindowPlacement.KeepAbove(this);
     }
     void HideWidget() { presence.Hide(); Hide(); rotateTimer.Stop(); countdownTimer.Stop(); if (!preview) SavePosition(); }
     void ShowWidget() { if (!presence.Running && !preview) return; presence.Restore(); Show(); Render(); rotateTimer.Start(); if (!preview) countdownTimer.Start(); PositionStrip(); Activate(); }
@@ -163,28 +181,18 @@ public sealed class Widget : Window
         };
         rotating.BeginAnimation(OpacityProperty, fade);
     }
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    struct NativeRect { public int Left, Top, Right, Bottom; }
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr FindWindow(string className, string? title);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     void PositionStrip()
     {
         if (preview || dragging) return;
-        if (settings.DockToTaskbar && GetWindowRect(FindWindow("Shell_TrayWnd", null), out var r) && r.Right > r.Left && r.Bottom - r.Top < r.Right - r.Left)
-        {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            var left = r.Left / dpi.DpiScaleX; var right = r.Right / dpi.DpiScaleX;
-            Left = Math.Clamp(settings.Left ?? left + 180, left + 2, Math.Max(left + 2, right - Width - 2));
-            Top = r.Top / dpi.DpiScaleY + Math.Max(0, (r.Bottom - r.Top) / dpi.DpiScaleY - Height) / 2;
-            var handle = new WindowInteropHelper(this).Handle;
-            if (handle != IntPtr.Zero) SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013); // topmost, no move/size/activation
-        }
-        else if (Left + Width < SystemParameters.VirtualScreenLeft || Left > SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth || Top + Height < SystemParameters.VirtualScreenTop || Top > SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight)
-        { Left = SystemParameters.WorkArea.Left + 180; Top = SystemParameters.WorkArea.Bottom - Height - 6; }
+        WindowPlacement.Restore(this, settings);
+        Save();
     }
-    void DragStrip() { dragging = true; try { DragMove(); } finally { dragging = false; } SavePosition(); PositionStrip(); }
-    void SavePosition() { settings.Left = Left; settings.Top = Top; Save(); }
+    void DragStrip() { dragging = true; try { DragMove(); } finally { dragging = false; } WindowPlacement.SnapAfterDrag(this, settings); SavePosition(true); }
+    void SavePosition(bool movedByUser = false) {
+        // Keep a disconnected display preference so reconnection restores it.
+        if (!movedByUser && settings.Placement is { } saved && !Forms.Screen.AllScreens.Any(s => s.DeviceName == saved.MonitorName)) return;
+        settings.Left = Left; settings.Top = Top; settings.Placement = WindowPlacement.Capture(this) ?? settings.Placement; Save();
+    }
     void Save() { try { settings.Save(); } catch { status.Text = "Could not save local settings."; } }
     async Task Refresh()
     {
@@ -260,7 +268,8 @@ public sealed class Widget : Window
         p.Children.Add(new TextBlock { Text = "Appearance", Margin = new Thickness(0, 0, 0, 5) });
         var theme = new ComboBox { ItemsSource = new[] { "System", "Dark", "Light" }, SelectedItem = settings.Theme }; p.Children.Add(theme);
         var notify = new CheckBox { Content = "Notify at 25%, 10%, and 5% remaining", IsChecked = settings.Notifications, Margin = new Thickness(0, 14, 0, 8) }; p.Children.Add(notify);
-        p.Children.Add(new TextBlock { Text = "Appears only while the ChatGPT desktop window is open.\nWindows autostart is disabled.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) });
+        var startup = new CheckBox { Content = "Start with Windows", IsChecked = settings.StartWithWindows, Margin = new Thickness(0, 0, 0, 10) }; p.Children.Add(startup);
+        p.Children.Add(new TextBlock { Text = "The watcher starts at sign-in; the strip appears only while ChatGPT is open. Your monitor and position are remembered.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) });
         var dock = new CheckBox { Content = "Place strip over taskbar (drag to a blank area)", IsChecked = settings.DockToTaskbar, Margin = new Thickness(0, 0, 0, 12) }; p.Children.Add(dock);
         p.Children.Add(new TextBlock { Text = "Alternate 5-hour / weekly every (seconds)" });
         var rotation = new ComboBox { ItemsSource = new[] { 3, 5, 8, 10, 15, 30, 60 }, SelectedItem = settings.RotateSeconds }; if (rotation.SelectedItem == null) rotation.SelectedItem = 8; p.Children.Add(rotation);
@@ -274,7 +283,7 @@ public sealed class Widget : Window
         p.Children.Add(Button("Save", () => {
             try {
                 if (!string.IsNullOrWhiteSpace(path.Text) && (!File.Exists(path.Text) || !path.Text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) throw new IOException("Choose an existing Codex .exe.");
-                using var key = Registry.CurrentUser.OpenSubKey(RunKey, true); key?.DeleteValue("CustomUsageWidget", false);
+                StartupRegistration.Apply(startup.IsChecked == true); settings.StartWithWindows = startup.IsChecked == true;
                 settings.Theme = (string)theme.SelectedItem; settings.Notifications = notify.IsChecked == true; settings.RefreshSeconds = (int)interval.SelectedItem; settings.CodexPath = path.Text.Trim();
                 settings.DockToTaskbar = dock.IsChecked == true; settings.RotateSeconds = (int)rotation.SelectedItem;
                 settings.Save(); refreshTimer.Interval = TimeSpan.FromSeconds(settings.RefreshSeconds); rotateTimer.Interval = TimeSpan.FromSeconds(settings.RotateSeconds); ApplyTheme(); PositionStrip(); dialog.Close(); _ = Refresh();
@@ -282,7 +291,7 @@ public sealed class Widget : Window
         }, "Save preferences"));
         dialog.ShowDialog();
     }
-    void Exit() { exiting = true; lifetime.Cancel(); refreshTimer.Stop(); countdownTimer.Stop(); presenceTimer.Stop(); rotateTimer.Stop(); SystemEvents.UserPreferenceChanged -= OnPreferenceChanged; if (!preview) SavePosition(); tray.Dispose(); trayIcon?.Dispose(); Close(); Application.Current.Shutdown(); }
+    void Exit() { exiting = true; lifetime.Cancel(); refreshTimer.Stop(); countdownTimer.Stop(); presenceTimer.Stop(); rotateTimer.Stop(); SystemEvents.UserPreferenceChanged -= OnPreferenceChanged; SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; if (!preview) SavePosition(); tray.Dispose(); trayIcon?.Dispose(); Close(); Application.Current.Shutdown(); }
 }
 
 public sealed class Row

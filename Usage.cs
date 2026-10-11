@@ -117,6 +117,8 @@ public sealed class Settings
     public int RefreshSeconds { get; set; } = 120;
     public int RotateSeconds { get; set; } = 8;
     public bool DockToTaskbar { get; set; } = true;
+    public bool StartWithWindows { get; set; }
+    public SavedPlacement? Placement { get; set; }
     public int LayoutVersion { get; set; }
     public string CodexPath { get; set; } = "";
     public double? Left { get; set; }
@@ -132,6 +134,7 @@ public sealed class Settings
             if (s.Theme != "System" && s.Theme != "Dark" && s.Theme != "Light") s.Theme = "System";
             s.RefreshSeconds = Math.Clamp(s.RefreshSeconds, 60, 600); s.CodexPath ??= "";
             s.RotateSeconds = Math.Clamp(s.RotateSeconds, 3, 60);
+            if (s.Placement is { } p && (string.IsNullOrEmpty(p.MonitorName) || !double.IsFinite(p.OffsetX) || !double.IsFinite(p.OffsetY) || Math.Abs(p.OffsetX) > 100000 || Math.Abs(p.OffsetY) > 100000)) s.Placement = null;
             if (s.LayoutVersion < 2) { s.Left = null; s.Top = null; s.LayoutVersion = 2; }
             return s;
         }
