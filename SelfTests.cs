@@ -127,19 +127,62 @@ public static class SelfTests
             presence.Restore(); Check(presence.ShouldShow, "Restore from tray");
             Check(presence.Update(false) && !presence.ShouldShow, "Hide when app closes");
             presence.Hide(); presence.Update(false); presence.Update(true); Check(presence.ShouldShow, "Rearm display on app relaunch");
+            CheckCompact(Check);
             var monitors = new[] { new MonitorArea("primary", new System.Drawing.Rectangle(0, 0, 2560, 1440)), new MonitorArea("left", new System.Drawing.Rectangle(-1920, 0, 1920, 1080)) };
             var saved = new SavedPlacement("left", 600, 1036);
-            var point = WindowPlacement.Resolve(saved, monitors, "primary", 344, 44);
+            var point = WindowPlacement.Resolve(saved, monitors, "primary", Widget.StripWidth, Widget.StripHeight);
             Check(point.X == -1320 && point.Y == 1036, "Restore secondary monitor including negative coordinates");
-            Check(WindowPlacement.Resolve(saved, monitors.Reverse().ToArray(), "primary", 344, 44) == point, "Monitor enumeration ordering does not change placement");
+            Check(WindowPlacement.Resolve(saved, monitors.Reverse().ToArray(), "primary", Widget.StripWidth, Widget.StripHeight) == point, "Monitor enumeration ordering does not change placement");
             var rearranged = new[] { monitors[0], new MonitorArea("left", new System.Drawing.Rectangle(2560, 100, 1920, 1080)) };
-            Check(WindowPlacement.Resolve(saved, rearranged, "primary", 344, 44) == new System.Drawing.Point(3160, 1136), "Follow monitor when desktop arrangement changes");
-            Check(WindowPlacement.Resolve(saved, new[] { monitors[0] }, "primary", 344, 44) == new System.Drawing.Point(600, 1036), "Disconnected monitor gets visible fallback");
-            Check(WindowPlacement.Resolve(saved, monitors, "primary", 344, 44) == point, "Reconnected monitor restores original preference");
-            Check(WindowPlacement.Resolve(new SavedPlacement("left", 1900, 2000), monitors, "primary", 344, 44) == new System.Drawing.Point(-344, 1036), "Clamp after resolution reduction");
-            Check(WindowPlacement.Resolve(new SavedPlacement("left", -50, -50), monitors, "primary", 344, 44) == new System.Drawing.Point(-1920, 0), "Clamp negative monitor offsets");
+            Check(WindowPlacement.Resolve(saved, rearranged, "primary", Widget.StripWidth, Widget.StripHeight) == new System.Drawing.Point(3160, 1136), "Follow monitor when desktop arrangement changes");
+            Check(WindowPlacement.Resolve(saved, new[] { monitors[0] }, "primary", Widget.StripWidth, Widget.StripHeight) == new System.Drawing.Point(600, 1036), "Disconnected monitor gets visible fallback");
+            Check(WindowPlacement.Resolve(saved, monitors, "primary", Widget.StripWidth, Widget.StripHeight) == point, "Reconnected monitor restores original preference");
+            Check(WindowPlacement.Resolve(new SavedPlacement("left", 1900, 2000), monitors, "primary", Widget.StripWidth, Widget.StripHeight) == new System.Drawing.Point(-Widget.StripWidth, 1036), "Clamp after resolution reduction");
+            Check(WindowPlacement.Resolve(new SavedPlacement("left", -50, -50), monitors, "primary", Widget.StripWidth, Widget.StripHeight) == new System.Drawing.Point(-1920, 0), "Clamp negative monitor offsets");
             File.WriteAllText(args.Last(), $"PASS: {count} usage, display, settings, alert and placement checks"); return 0;
         }
         catch (Exception e) { File.WriteAllText(args.Last(), "FAIL: " + e.Message); return 1; }
+    }
+
+    static void CheckCompact(Action<bool, string> check)
+    {
+        check(Widget.StripWidth == 150 && Widget.StripHeight == 44, "Compact dimensions");
+        foreach (var palette in new[] { Palette.Dark, Palette.Light })
+        {
+            check(palette.Usage(26) == palette.Green && palette.Usage(25) == palette.Yellow &&
+                palette.Usage(11) == palette.Yellow && palette.Usage(10) == palette.Red, "Ring color thresholds");
+        }
+        var row = new Row("Weekly");
+        var ring = row.Panel.Children.OfType<UsageRing>().Single();
+        row.Update(new(25.9, null, 10080), Palette.Dark, null, false);
+        check(ring.Remaining == 25, "Ring uses displayed percentage, even without a reset time");
+        row.Update(new(70, 1, 10080), Palette.Light, null, false);
+        check(ring.Remaining == null, "Expired readings clear the ring");
+
+        // Sample one point per degree along the actual WPF stroke. This catches
+        // an inverted sweep, reversed fill or a lost gap at either extreme.
+        var sample = new UsageRing();
+        sample.Measure(new Size(30, 30));
+        sample.Arrange(new Rect(0, 0, 30, 30));
+        foreach (int left in new[] { 0, 1, 25, 50, 75, 99, 100 })
+        {
+            sample.Update(left, Brushes.Black, Brushes.White);
+            sample.UpdateLayout();
+            const int size = 120;
+            var bitmap = new RenderTargetBitmap(size, size, 384, 384, PixelFormats.Pbgra32);
+            bitmap.Render(sample);
+            var pixels = new byte[size * size * 4];
+            bitmap.CopyPixels(pixels, size * 4, 0);
+            int mismatches = 0;
+            for (int degree = 0; degree < 360; degree++)
+            {
+                double angle = (degree + 0.5) * Math.PI / 180;
+                int x = (int)(60 + 50 * Math.Sin(angle));
+                int y = (int)(60 - 50 * Math.Cos(angle));
+                bool filled = pixels[4 * (y * size + x)] >= 128;
+                if (filled != (degree + 0.5 < left * 3.6)) mismatches++;
+            }
+            check(mismatches <= 3, $"Clockwise remaining arc at {left}%");
+        }
     }
 }
