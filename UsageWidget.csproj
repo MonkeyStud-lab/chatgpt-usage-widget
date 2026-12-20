@@ -2,6 +2,6 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable>
-    <AssemblyName>UsageWidget</AssemblyName><Version>1.3.0</Version>
+    <AssemblyName>UsageWidget</AssemblyName><Version>1.5.0</Version>
   </PropertyGroup>
 </Project>

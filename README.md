@@ -1,74 +1,63 @@
 # ChatGPT Usage Widget for Windows
 
-A slim, always-on-top C#/.NET 8 WPF widget for the ChatGPT Work/Codex allowance. Version 1.3 adds optional Windows autostart and restores the last position on the same monitor. The 344 × 44 logical-pixel strip alternates five-hour and weekly usage with fade transitions. Original implementation; no third-party widget code was copied. This is an independent app, not an official OpenAI product.
+The compact Windows widget shows a ring, the percentage of your weekly ChatGPT allowance left, and the reset countdown. Version 1.5.0 keeps the details one hover away and the controls in a right-click menu. It updates while you work in a browser, even with the desktop app closed.
 
-![Compact usage strip with sample values](assets/preview.png)
+![Compact weekly ring and countdown with sample values](assets/preview.png)
 
-Download the portable Windows build from this repository's Releases page.
+This independent app uses the official Codex client. It is built with C# and .NET 8 WPF.
 
 ## Start
 
-1. Extract `UsageWidget-win-x64.zip` into a permanent folder.
-2. Run `UsageWidget.exe`. The portable self-contained package includes .NET; no .NET installation is needed.
-3. Keep the official Codex desktop app or CLI installed and signed in with ChatGPT. The widget auto-discovers `codex.exe` from PATH or the Codex desktop installation. If needed, use Settings → Browse to select it and Settings → Sign in to Codex. The widget never reads or copies authentication tokens itself.
+1. If you're upgrading, choose **Exit** on the previous widget's tray menu. Version 1.3 can hide its icon when ChatGPT is closed. Reopen ChatGPT to reach the menu, or end only `UsageWidget.exe` in Task Manager.
+2. Extract the entire win-x64 portable ZIP into a permanent folder and run `UsageWidget.exe`. Keep the accompanying files together. The portable build includes .NET. To try changes ahead of a release, follow [Build](#build).
+3. Install the official Codex client and sign in with ChatGPT. The widget checks PATH and standalone and versioned desktop installs under the local application data folder. You can also choose **Settings → Browse** to select `codex.exe` and **Sign in to Codex** to start the official login flow.
+
+New installations refresh once a minute. Existing installations keep their saved refresh interval, placement, notifications, and startup preference. The desktop-only and alternating display options are off by default, including on upgrade.
 
 If Windows asks about this executable, it is a locally built, unsigned app. Source is provided for inspection and rebuilding. No administrator rights are required for normal operation.
 
 ## Controls
 
-- Drag the ChatGPT title or empty border to reposition on any monitor. Monitor device name and physical-pixel offsets from its origin save immediately after dragging and restore when the widget restarts or ChatGPT reopens. Rearranging monitors preserves the relative position. A disconnected monitor gets a visible primary-monitor fallback without overwriting its saved preference; reconnecting restores it unless you drag to choose a new spot. Resolution changes clamp the strip within display bounds.
+- Drag anywhere on the widget to reposition it. It remembers the monitor and position across restarts and display changes. If you disconnect a monitor, the strip moves to the primary display. Reconnecting restores its position unless you dragged it to a new spot.
 - The taskbar option snaps the strip vertically only when you drop its center over a taskbar on that monitor. It does not keep pulling the strip to the primary monitor. With no saved position, the initial default is the primary taskbar. Disable taskbar snapping to leave it exactly where you drag it.
-- The `−` button hides the widget to the tray. Double-click the tray icon to show it.
-- The tray menu provides Show, Refresh, Open Usage, Settings, and Exit. Closing hides to the tray; Exit stops the widget and its polling.
-- Double-click the usage row, or choose Open Usage from the tray menu, to open `https://chatgpt.com/#settings/Usage`. This browser route is a best-effort shortcut: if ChatGPT opens its home page, select Settings → Usage manually.
-- Settings offers dark/light/system theme, 60/120/300/600-second refresh, notifications, a Codex executable override, taskbar placement, and a configurable rotation interval (default eight seconds). Each transition fades out for 250 ms, switches window, then fades in for 250 ms. Hover over the strip for refresh/error details. The screenshot's plan label, scope, remaining percentage, countdown, health label, and progress bar are retained in compact form.
-- Enable **Start with Windows** in Settings to run the watcher automatically at sign-in. The checkbox is off by default for new installations. A small hidden watcher checks every two seconds; the strip and tray icon appear only while a `ChatGPT.exe` desktop window is open, including when minimized. Background renderer processes without a desktop window do not count. This installed OpenAI desktop app uses that executable name.
-- Closing the ChatGPT window hides the strip and tray and stops polling; reopening it brings the strip back at its saved spot and refreshes immediately. The hidden watcher remains for the current session. If you explicitly hide the strip with `−`, it stays hidden until restored from the tray or the ChatGPT window closes and reopens. Choose Exit to stop the watcher for this session. Autostart remains enabled until you uncheck it in Settings.
+- Hover or tap for the plan, limit, percentage used, exact local reset time, last update, and any other available limit. Double-click the widget to open [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
+- Right-click anywhere on the widget for **Refresh**, **Open ChatGPT Usage**, **Settings**, **Hide widget**, or **Exit**. Hiding keeps the tray updated. Double-click its icon to restore the widget.
+- With the widget focused, press **Space** for details, **Esc** to dismiss them, **F5** to refresh, or **Enter** to open ChatGPT Usage.
+- Choose **Settings** on the widget or tray menu to set the theme, notifications, startup, placement, executable path, and refresh interval (60, 120, 300 or 600 seconds).
+- Enable alternating limits to cycle between weekly and five-hour numbers when both are available. The rotation interval defaults to eight seconds. During rotation, **7d** and **5h** identify the limits. A five-hour-only reading always shows **5h**. The default weekly view omits the extra label. Rotation resumes with the weekly limit when it becomes available again.
+- Enable desktop-only mode to pause polling and hide the strip while ChatGPT and Codex desktop windows are closed. The tray stays accessible so you can change settings. Minimized windows still count. Reopening the desktop app refreshes the counter.
 
 ## Taskbar integration
 
-This is an overlay window, not a native taskbar extension. [Microsoft documents that Windows 11 apps cannot customize areas of the taskbar](https://www.microsoft.com/en-us/windows/windows-11-specifications). The strip fits a standard 48-pixel taskbar at normal Windows scaling. It does not reserve space or rearrange taskbar icons: drag it into an unused area. A smaller taskbar, unusual scaling, auto-hide, vertical taskbars, or full-screen apps may work better with floating mode. No Explorer patching or process injection is used.
+The 150 × 44 strip overlays the taskbar without reserving icon space. Drag it to an unused area. It fits a standard 48-pixel taskbar at normal Windows scaling. Floating mode may work better with smaller or vertical taskbars, auto-hide, unusual scaling or full-screen apps.
 
-The progress bars show **remaining**, not consumed usage. Green means above 25%; yellow means above 10% through 25%; red means 10% or less. The tray number is the lower of the available, unexpired five-hour/weekly percentages, rounded down. `?` means unavailable or stale; `!` means the backend reports a restriction. The tooltip explains the number.
+The ring shows the **remaining** allowance. A full ring means 100% left. As you use the allowance, the colored arc shrinks toward the top. Green means above 25%, yellow means above 10% through 25%, and red means 10% or less. The tray shows weekly percentage left, rounded down. If the account only reports a five-hour limit, the strip and tray use that window. A question mark indicates unavailable or stale data, an exclamation mark indicates an account restriction, and a dash means polling is paused.
 
-Notifications use Windows tray balloons at 25%, 10%, and 5% remaining per window. They are deduplicated per account, reset timestamp, window, and threshold across restarts. A first read already below several thresholds produces one combined notification for the lowest threshold. Windows notification settings can suppress balloons. Alerts require an account identifier and reset timestamp from the server.
+Notifications use Windows tray balloons at 25%, 10%, and 5% remaining per window. Alerts use the displayed percentage and are deduplicated per account, reset timestamp, window, and threshold across restarts. Small corrections to the reset time (up to five seconds) do not trigger another alert. A first read already below several thresholds produces one combined notification for the lowest threshold. Windows notification settings can suppress balloons. Alerts require an account identifier and reset timestamp from the server.
 
 ## Data source and accuracy
 
-Official interface: [Codex app-server documentation](https://learn.chatgpt.com/docs/app-server).
+The [Codex app-server](https://learn.chatgpt.com/docs/app-server) provides the account's usage limits. On plans with one allowance shared across ChatGPT and Codex, compare the strip with **Weekly limit** in [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage). The server chooses the reset time, which can fall on any day of the week. The widget cannot count individual messages or show separate model quotas and credit balances.
 
-The widget starts a hidden `codex app-server --listen stdio://` child for each refresh, performs `initialize` / `initialized`, and reads `account/rateLimits/read`. It makes no inference calls, does not spend API credits, and does not request paid quota resets. Each child is closed after the read; a 30-second timeout bounds network failures. Server diagnostics are drained without saving them.
+Each poll starts a hidden `codex app-server --listen stdio://` helper, performs the initialization handshake and calls `account/rateLimits/read` with `excludeResetCreditDetails`. The widget closes the input stream after the read, allows a second for shutdown and stops a stuck helper. The request times out after 30 seconds. The widget makes no inference calls, buys no credits, and never requests a quota reset.
 
-The `codex` entry in `rateLimitsByLimitId` takes priority over the legacy single-bucket response. Only actual 300-minute and 10,080-minute windows are labeled five-hour and weekly. Missing percentages or unsupported durations display unavailable rather than fabricated values. Remaining = clamp(100 − usedPercent, 0, 100). Plan comes from the returned quota snapshot; it is omitted when unavailable.
+The reader prefers `rateLimitsByLimitId.codex` and accepts a matching or unambiguous legacy `rateLimits` response. If the mapped Codex entry has no usable windows, the fallback must explicitly identify itself as Codex. The widget identifies weekly (10,080 minutes) and five-hour (300 minutes) windows by duration in either slot. It subtracts the reported used percentage from 100, clamps the result to 0–100 and rounds down for display. A missing reset time leaves a valid percentage visible. An absent five-hour reading is normal on a weekly-only plan.
 
-**These figures represent the Work/Codex quota returned by your account, not every ChatGPT model-specific chat limit.** Other model buckets and credit balances are not displayed. The official local interface is versioned and can change; incompatibility displays an unavailable status rather than scraping the website or guessing.
+The countdown updates every 15 seconds. At a reset the old percentage disappears and the widget requests a new reading. If the server still reports an expired week, the widget schedules one quick retry before resuming the saved interval. On a failed or empty read, a retained reading is marked **Stale** and the ring goes gray. Hover for the error. Check that Codex is signed in with the same ChatGPT account as the dashboard, then right-click and choose **Refresh**.
 
-Countdowns display days/hours/minutes and update every 15 seconds or on a window switch. Once a reset passes, the bar becomes neutral and says “Awaiting updated quota” until a successful server refresh. Failed refreshes retain the last snapshot with an explicit stale/error label and a neutral tray icon. The widget cannot guarantee continuously current numbers between refreshes.
+### Resource use
 
-## Resource optimizations
-
-- The active ChatGPT window handle is cached and validated through native window checks. Full process discovery happens only when that handle becomes invalid or hidden, rather than on every two-second check. All discovered process wrappers are disposed.
-- Theme brushes are allocated once, frozen, and reused. System theme changes arrive through Windows preference events; no registry read or full theme repaint occurs every second.
-- Only the displayed usage row is updated. The hidden row is refreshed immediately when a fade switches to it.
-- Countdown and rotation timers stop while the strip is hidden. Usage refreshes stop while ChatGPT is closed. The small presence watcher remains to detect reopening.
-- Completed animation clocks are detached, and tray tooltip/icon updates are skipped when unchanged.
-- Routine successful usage reads no longer rewrite settings; settings save when preferences/position/alert deduplication actually change.
-
-The widget still uses WPF and .NET, with a nonzero baseline memory footprint. Each usage refresh starts a short-lived official Codex helper; its transient resources are additional to the widget's idle figures. A helper is closed after each read, and no permanent second Codex server is maintained. The default refresh is still 120 seconds; 300 or 600 seconds can reduce refresh work in exchange for older usage values. No inference/API-credit requests are made.
-
-Measurements on this PC (16 logical processors): two 40-second visible-widget samples averaged 178.3 MiB resident / 108.3 MiB private committed memory and 0.053% total-machine CPU before the update, versus 131.5 MiB resident / 65.4 MiB private committed memory and 0.031% total-machine CPU after it. The old instance had been running longer; the optimized sample began 15 seconds after restart. These are observations, not guaranteed limits or a controlled attribution of every saved byte to code changes. Memory includes shared framework/rendering pages; private committed memory is a different measure and should not be added to resident memory.
-
-Three successful read-only probes completed in 0.63–0.77 seconds. Sampling the probes' direct child processes observed helper working sets peaking at 113–139 MiB; short unsampled peaks or descendants could be higher. These transient helper figures are additional to the widget and separate from the Codex desktop app's own processes. The tests include the normal eight-second fade rotation; no model requests were sent. GPU usage was not measured.
+A single refresh runs at a time. Increase the interval to reduce helper launches. The widget caches theme brushes and desktop window handles, stops animations when hidden, and only rotates when both windows can be shown. In standalone mode it skips desktop process discovery. It does not save quota snapshots or read conversation logs.
 
 ## Local storage and privacy
 
-Preferences, position, and alert deduplication keys live at `%LOCALAPPDATA%\CustomUsageWidget\settings.json`. Alert keys contain the backend's opaque account identifier; no email, tokens, passwords, or full server responses are stored. Credentials remain managed by official Codex. Network requests are made by that local Codex process to OpenAI's services.
+Preferences, position, and alert deduplication keys live at `%LOCALAPPDATA%\CustomUsageWidget\settings.json`. Alert keys contain the backend's opaque account identifier. The widget stores no email, tokens, passwords, or full server responses. The local Codex process handles credentials and network requests to OpenAI.
 
-Autostart writes only `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CustomUsageWidget`, with a quoted executable path. Keep the app in a permanent folder; launching it from a moved folder updates an enabled registration. To remove the app, uncheck Start with Windows, choose Exit, delete its folder, and optionally delete the settings folder. No administrator rights are required. Saved monitor names and offsets are local preferences and are not uploaded.
+Autostart writes only `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CustomUsageWidget`, with a quoted executable path. Keep the app in a permanent folder. Launching it from a moved folder updates an enabled registration. To remove the app, uncheck Start with Windows, choose Exit, delete its folder, and optionally delete the settings folder. No administrator rights are required. Saved monitor names and offsets are local preferences and are not uploaded.
 
 ## Build
 
-Use a supported .NET 8 SDK on Windows:
+Build with a .NET 8 SDK on Windows.
 
 ```powershell
 dotnet build UsageWidget.csproj -c Release
@@ -79,19 +68,30 @@ The folder-based portable distribution avoids executable self-extraction and is 
 
 ## Validation
 
+In the extracted folder, run this PowerShell check under your normal Windows profile. For a source build, use the `publish` folder. Both modes exit on completion without opening a persistent widget or changing settings.
+
 ```powershell
-./bin/Release/net8.0-windows/UsageWidget.exe --self-test tests.txt
-./bin/Release/net8.0-windows/UsageWidget.exe --probe probe.txt
-./bin/Release/net8.0-windows/UsageWidget.exe --ui-check preview.png
-./bin/Release/net8.0-windows/UsageWidget.exe --ui-check --weekly weekly-preview.png
-./bin/Release/net8.0-windows/UsageWidget.exe --preview --animation-check animation.txt
-./bin/Release/net8.0-windows/UsageWidget.exe --placement-check placement.txt
+$exe = (Resolve-Path .\UsageWidget.exe).Path
+foreach ($mode in 'self-test', 'probe') {
+    $report = Join-Path $env:TEMP ("UsageWidget-$mode-" + [guid]::NewGuid() + ".txt")
+    $process = Start-Process -FilePath $exe -ArgumentList @("--$mode", ('"' + $report + '"')) -WindowStyle Hidden -PassThru -Wait
+    Write-Output "$mode exit code $($process.ExitCode)"
+    if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
+}
 ```
 
-`--self-test` covers 25 usage, threshold, app-presence, and monitor-placement checks, including negative display coordinates, display ordering/rearrangement, missing/reconnected monitors, and resolution clamping. `--probe` reads live usage and writes only plan/percentages/restriction state; it does not write account identifiers or credentials. `--ui-check` renders sample values and exits; `--preview` opens the sample widget without polling or a tray icon. `--animation-check` verifies the actual WPF fade/switch/fade transition. `--placement-check` verifies native capture and serialized restore using a temporary window on every connected monitor, without changing saved preferences. In normal operation, only one instance runs.
+`--self-test` runs offline checks, including measuring the rendered WPF ring from empty to full. `--probe` requests live usage and reports the plan code, displayed percentages, weekly reset in local time with UTC offset (when available), and restriction status. Reports omit credentials and account identifiers. Keep the report private.
 
-Build and tests passed, both compact window layouts were rendered and visually inspected, and a live Plus account read returned both requested windows. Real threshold balloons and the browser's handling of the Settings route need user-environment confirmation; notifications were not enabled during validation.
+| Probe exit code | Meaning |
+| --- | --- |
+| 0 | A current weekly percentage is available. Check the separate `blocked` flag for restrictions. |
+| 1 | The helper, connection, response, or report failed. Check the diagnostic and the selected Codex executable. |
+| 2 | No current week is available. This includes an expired week, a five-hour-only reading, or an account restriction without a percentage. |
+
+For an end-to-end check, launch `UsageWidget.exe` normally. Compare the strip, tray, and reset countdown with the signed-in dashboard. Watch the tooltip timestamp advance twice at the saved interval, then right-click and choose **Refresh** to check a manual read. A rounded percentage can stay the same across successful polls.
+
+For offline visuals, use `--ui-check preview.png` or `--ui-check --five-hour five-hour.png`. The `--preview` mode shows sample values without polling. Use `--animation-check animation.txt` to test the WPF transition and `--placement-check placement.txt` to verify native capture and restore on connected monitors without saving preferences. Normal operation permits one instance per Windows session.
 
 ## License
 
-Original widget source is MIT licensed; see LICENSE. Codex is a separately installed dependency and is not redistributed. The self-contained package includes Microsoft's .NET runtime with its accompanying license/third-party notices. OpenAI and ChatGPT names belong to their respective owners.
+The widget source is MIT licensed. See LICENSE for details. Install Codex separately. The self-contained package includes Microsoft's .NET runtime and its license and third-party notices. OpenAI and ChatGPT names belong to their respective owners.
