@@ -22,6 +22,26 @@ public static class SelfTests
             Check(s.Plan == "plus" && s.FiveHour?.Remaining == 71 && s.Weekly?.Remaining == 95, "Remaining / plan parsing");
             var mapped = Parse("{\"rateLimits\":{},\"rateLimitsByLimitId\":{\"codex\":" + bucket + "}}");
             Check(mapped.FiveHour?.Remaining == 71, "Multi-bucket priority");
+            var emptyCodex = Parse("""
+                {"rateLimitsByLimitId":{"codex":{"primary":null,"secondary":null}},
+                 "rateLimits":{"limitId":"codex","primary":{"usedPercent":37,"windowDurationMins":10080}}}
+                """);
+            Check(emptyCodex.Weekly?.DisplayRemaining == 63, "Empty mapped bucket can use an explicit Codex fallback");
+            var emptyRestricted = Parse("""
+                {"rateLimitsByLimitId":{"codex":{"spendControlReached":true}},
+                 "rateLimits":{"limitId":"codex","primary":{"usedPercent":27,"windowDurationMins":10080}}}
+                """);
+            Check(emptyRestricted.Blocked && emptyRestricted.Weekly?.Remaining == 73, "Fallback keeps a mapped restriction");
+            var ambiguous = Parse("""
+                {"rateLimitsByLimitId":{"codex":{},"other":{}},
+                 "rateLimits":{"primary":{"usedPercent":27,"windowDurationMins":10080}}}
+                """);
+            Check(ambiguous.Weekly == null, "Never use an unidentified legacy window in a multi-bucket reading");
+            var conflicting = Parse("""
+                {"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":23,"windowDurationMins":10080}}},
+                 "rateLimits":{"limitId":"codex","primary":{"usedPercent":99,"windowDurationMins":10080}}}
+                """);
+            Check(conflicting.Weekly?.DisplayRemaining == 77, "A usable map wins over a conflicting legacy response");
             var primaryWeek = Parse("""
                 {"rateLimitsByLimitId":{"codex":{"planType":"prolite","primary":{
                   "usedPercent":19,"windowDurationMins":10080,"resetsAt":null},"secondary":null}}}
@@ -30,6 +50,13 @@ public static class SelfTests
             Check(!primaryWeek.CanRotate && primaryWeek.ShowWeekly(true, false), "Skip a missing five-hour row");
             Check(primaryWeek.Weekly?.Countdown == "Reset time unavailable", "A null reset is not the Unix epoch");
             Check(primaryWeek.NextReset(0) == null, "No reset timer without a timestamp");
+            var diagnostic = primaryWeek.WeeklyProbe();
+            Check(diagnostic.ExitCode == 0 && diagnostic.Report.Contains("weekly remaining=81; weekly used=19") &&
+                diagnostic.Report.Contains("weekly reset local=unavailable"), "Probe verifies weekly percentage without a reset timestamp");
+            var fullReport = s.WeeklyProbe();
+            var resetText = DateTimeOffset.FromUnixTimeSeconds(future).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
+            Check(fullReport.ExitCode == 0 && fullReport.Report.Contains(resetText) && !fullReport.Report.Contains(s.Account),
+                "Probe includes a local reset and omits the account");
             var partial = Parse("""
                 {"rateLimitsByLimitId":{},"rateLimits":{"limitId":"codex",
                     "primary":{"usedPercent":null,"windowDurationMins":300},
@@ -37,6 +64,7 @@ public static class SelfTests
                 """);
             Check(partial.FiveHour == null && partial.Weekly is { Remaining: 87.75, Reset: null }, "Malformed sibling and empty map preserve legacy week");
             Check(partial.TrayWindow?.DisplayRemaining == 87, "Fractional quota rounds down consistently");
+            Check(partial.WeeklyProbe().Report.Contains("weekly remaining=87; weekly used=13"), "Diagnostic agrees with fractional strip and tray values");
             var unknownWindow = Parse("""
                 {"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":null},
                     "secondary":{"usedPercent":100,"windowDurationMins":10080}}}
@@ -51,8 +79,12 @@ public static class SelfTests
             Check(s.TrayWindow == s.Weekly, "Tray follows weekly even when five-hour remaining is lower");
             var justFive = s with { Weekly = null };
             Check(!justFive.ShowWeekly(false, true) && justFive.TrayWindow == s.FiveHour, "Clearly labeled five-hour fallback");
+            Check(justFive.WeeklyProbe().ExitCode == 2 && justFive.WeeklyProbe().Report.Contains("weekly remaining=unavailable"),
+                "A five-hour window alone cannot pass the weekly check");
             var expired = s with { Weekly = s.Weekly! with { Reset = 1 } };
             Check(!expired.CanRotate && expired.TrayWindow == null, "Expired week cannot stay in the tray or rotate");
+            Check(expired.WeeklyProbe().ExitCode == 2 && expired.WeeklyProbe().Report.Contains("weekly remaining=expired"),
+                "Expired data cannot pass the weekly check");
             Check(expired.NextReset(1) == future && expired.NextReset(future) == null, "A passed reset cannot trigger a polling loop");
             Check((s with { Weekly = s.Weekly! with { Reset = future - 1 } }).NextReset(1) == future - 1, "Poll again at earliest reset");
             var defaults = JsonSerializer.Deserialize<Settings>("""{"RefreshSeconds":120,"RotateSeconds":8}""")!;
@@ -60,6 +92,14 @@ public static class SelfTests
             Check(new Settings().RefreshSeconds == 60, "New settings refresh every minute");
             Check(Parse("{\"rateLimits\":{}}").FiveHour == null, "Missing data cannot become zero or 100");
             Check(Parse("{\"ordinaryUsageAllowed\":false,\"rateLimits\":" + bucket + "}").Blocked, "Restriction must survive nonzero remaining quota");
+            var restricted = Parse("""{"ordinaryUsageAllowed":false,"rateLimits":null,"rateLimitsByLimitId":{}}""");
+            Check(restricted.Blocked && restricted.TrayWindow == null && restricted.WeeklyProbe().ExitCode == 2,
+                "An account-wide restriction can arrive without a numerical quota");
+            var restrictedOther = Parse("""
+                {"ordinaryUsageAllowed":false,"rateLimitsByLimitId":{"other":{
+                    "primary":{"usedPercent":1,"windowDurationMins":10080}}}}
+                """);
+            Check(restrictedOther.Blocked && restrictedOther.Weekly == null, "A blocked account cannot borrow another bucket's percentage");
             Check(Parse("{\"rateLimits\":{\"primary\":{\"usedPercent\":130,\"windowDurationMins\":300}}}").FiveHour?.Remaining == 0, "Clamp percent");
             Check(Parse("{\"rateLimits\":{\"primary\":{\"usedPercent\":10,\"windowDurationMins\":15}}}").FiveHour == null, "Do not mislabel unknown windows");
             Check(UsageWindow.State(26) == "Healthy" && UsageWindow.State(25) == "Watch" && UsageWindow.State(10) == "Low", "Threshold boundaries");
@@ -68,9 +108,18 @@ public static class SelfTests
             var w = new UsageWindow(4, future, 300);
             Check(Alerts.Evaluate(settings, s, w, "5-hour").Count() == 3, "Skipped threshold alerts");
             Check(!Alerts.Evaluate(settings, s, w, "5-hour").Any(), "Deduplicate alerts");
-            Check(Alerts.Evaluate(settings, s, w with { Reset = future + 1 }, "5-hour").Count() == 3, "Rearm new quota window");
+            Check(!Alerts.Evaluate(settings, s, w with { Reset = future - 1 }, "5-hour").Any(), "Ignore a one-second reset correction");
+            Check(!Alerts.Evaluate(settings, s, w with { Reset = future + 1 }, "5-hour").Any(), "Ignore a one-second reset delay");
+            Check(Alerts.Evaluate(settings, s, w with { Reset = future + 18000 }, "5-hour").Count() == 3, "Rearm new quota window");
+            Check(Alerts.Evaluate(settings, s with { Account = "other" }, w, "5-hour").Count() == 3, "Separate accounts keep independent alerts");
+            Check(Alerts.Evaluate(settings, s, w, "Weekly").Count() == 3, "Different limits keep independent alerts");
+            var persisted = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
+            Check(!Alerts.Evaluate(persisted, s, w with { Reset = future + 2 }, "Weekly").Any(), "Ignore reset drift after restart");
+            var boundary = new UsageWindow(25.9, future + 3600, 300);
+            Check(Alerts.Evaluate(settings, s, boundary, "5-hour").Single() == 25, "Alert and strip use the same percentage");
+            Check(!Alerts.Evaluate(settings, s, w with { Reset = null }, "Weekly").Any(), "Do not notify without a reset key");
             settings.Notifications = false;
-            Check(!Alerts.Evaluate(settings, s, w, "Weekly").Any(), "Notifications off");
+            Check(!Alerts.Evaluate(settings, s, w with { Reset = future + 604800 }, "Weekly").Any(), "Notifications off");
             var presence = new AppPresenceState();
             Check(!presence.ShouldShow, "Hidden before app launch");
             Check(presence.Update(true) && presence.ShouldShow, "Show when app opens");

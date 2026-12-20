@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -27,8 +28,17 @@ public static class Program
         if (args.Contains("--enable-autostart")) { var s = Settings.Load(); s.StartWithWindows = true; StartupRegistration.Apply(true); s.Save(); return 0; }
         if (args.Contains("--probe"))
         {
-            try { var s = new UsageClient().ReadAsync(Settings.Load().CodexPath, CancellationToken.None).GetAwaiter().GetResult(); File.WriteAllText(args.Last(), $"Plan={s.Plan}; 5h remaining={s.FiveHour?.Remaining}; weekly remaining={s.Weekly?.Remaining}; blocked={s.Blocked}"); return 0; }
-            catch (Exception e) { File.WriteAllText(args.Last(), e.GetType().Name + ": " + e.Message); return 1; }
+            if (args.Length != 2 || args[0] != "--probe" || string.IsNullOrWhiteSpace(args[1])) return 1;
+            (int ExitCode, string Report) result;
+            try
+            {
+                var snapshot = new UsageClient().ReadAsync(Settings.Load().CodexPath, CancellationToken.None).GetAwaiter().GetResult();
+                result = snapshot.WeeklyProbe();
+            }
+            catch (Exception e) { result = (1, UsageClient.DescribeFailure(e)); }
+            try { File.WriteAllText(args[1], result.Report); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return 1; }
+            return result.ExitCode;
         }
         bool preview = args.Contains("--preview") || args.Contains("--ui-check") || args.Contains("--placement-check") || args.Contains("--animation-check");
         using var mutex = new Mutex(true, "Local\\CustomChatGPTUsageWidget", out var first);
@@ -89,12 +99,12 @@ public sealed class Widget : Window
     readonly DispatcherTimer rotateTimer = new();
     readonly AppPresenceState presence = new();
     readonly DesktopAppMonitor appMonitor = new();
-    readonly Grid rotating = new();
+    readonly Grid rotating = new() { Background = Brushes.Transparent, Cursor = Cursors.Hand };
     readonly TextBlock plan = new(), status = new(), scope = new();
     readonly StackPanel root = new();
     readonly Row five = new("5-hour"), week = new("Weekly");
     readonly bool preview;
-    bool busy, exiting;
+    bool busy, exiting, retriedExpiry;
     bool weekly = true;
     long? nextReset;
     bool dragging;
@@ -116,7 +126,7 @@ public sealed class Widget : Window
         var refresh = Button("↻", () => _ = Refresh(), "Refresh usage"); DockPanel.SetDock(refresh, Dock.Right); header.Children.Add(refresh);
         var heading = new StackPanel { Orientation = Orientation.Horizontal };
         plan.FontSize = 12; plan.FontWeight = FontWeights.SemiBold; plan.Text = "ChatGPT"; heading.Children.Add(plan);
-        scope.Text = "Work / Codex"; scope.FontSize = 9; scope.VerticalAlignment = VerticalAlignment.Center; scope.Margin = new Thickness(7, 0, 0, 0); heading.Children.Add(scope); header.Children.Add(heading); root.Children.Add(header);
+        scope.Text = "Plan usage"; scope.FontSize = 9; scope.VerticalAlignment = VerticalAlignment.Center; scope.Margin = new Thickness(7, 0, 0, 0); heading.Children.Add(scope); header.Children.Add(heading); root.Children.Add(header);
         header.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is TextBlock) DragStrip(); };
         rotating.Children.Add(five.Panel); rotating.Children.Add(week.Panel); five.Panel.Visibility = Visibility.Collapsed; root.Children.Add(rotating);
         border.ToolTip = status;
@@ -151,7 +161,13 @@ public sealed class Widget : Window
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         }
     }
-    static Button Button(string text, Action action, string tip) { var b = new Button { Content = text, ToolTip = tip, Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(2, 0, 0, 0), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Cursor = Cursors.Hand }; b.Click += (_, _) => action(); return b; }
+    static Button Button(string text, Action action, string tip)
+    {
+        var b = new Button { Content = text, ToolTip = tip, Padding = new Thickness(3, 0, 3, 0), Margin = new Thickness(2, 0, 0, 0), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Cursor = Cursors.Hand };
+        if (text.Length == 1) AutomationProperties.SetName(b, tip);
+        b.Click += (_, _) => action();
+        return b;
+    }
     public void StartMonitoring()
     {
         if (settings.StartWithWindows)
@@ -184,7 +200,7 @@ public sealed class Widget : Window
     }
     void UpdateCountdown()
     {
-        if (nextReset is long reset && reset <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+        if (!busy && nextReset is long reset && reset <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
         {
             nextReset = null;
             _ = Refresh();
@@ -232,38 +248,52 @@ public sealed class Widget : Window
     {
         if (busy || preview || !presence.Running) return;
         busy = true;
+        var path = settings.CodexPath;
         Render();
         try {
-            var reading = await client.ReadAsync(settings.CodexPath, lifetime.Token);
-            if (exiting || !presence.Running) return;
+            var reading = await client.ReadAsync(path, lifetime.Token);
+            if (exiting || !presence.Running || path != settings.CodexPath) return;
+            // Resume on the weekly row when it returns after a five-hour-only reading.
+            if (snapshot?.Weekly is not { Expired: false } && reading.Weekly is { Expired: false }) weekly = true;
             snapshot = reading;
             updated = DateTimeOffset.UtcNow;
-            nextReset = reading.NextReset(updated.Value.ToUnixTimeSeconds());
+            var now = updated.Value.ToUnixTimeSeconds();
+            nextReset = reading.NextReset(now);
+            // The first reply at a reset can still describe the previous window.
+            // Give it one quick retry, then fall back to the saved polling interval.
+            bool expired = (reading.Weekly ?? reading.FiveHour)?.Expired == true;
+            if (expired && !retriedExpiry) nextReset = Math.Min(nextReset ?? long.MaxValue, now + 15);
+            retriedExpiry = expired;
             failure = null;
             var alertCount = settings.SentAlerts.Count;
             foreach (var pair in new[] { ("5-hour", snapshot.FiveHour), ("Weekly", snapshot.Weekly) })
             {
                 var crossed = Alerts.Evaluate(settings, snapshot, pair.Item2, pair.Item1).ToArray();
-                if (crossed.Length > 0 && presence.Running) tray.ShowBalloonTip(7000, "ChatGPT usage", $"{pair.Item1}: {pair.Item2!.Remaining:0}% remaining (≤{crossed.Min()}%).", Forms.ToolTipIcon.Warning);
+                if (crossed.Length > 0 && presence.Running) tray.ShowBalloonTip(7000, "ChatGPT usage", $"{pair.Item1}: {pair.Item2!.DisplayRemaining}% remaining (≤{crossed.Min()}%).", Forms.ToolTipIcon.Warning);
             }
             if (settings.SentAlerts.Count > 200) settings.SentAlerts = settings.SentAlerts.TakeLast(100).ToList();
             if (settings.SentAlerts.Count != alertCount) Save();
         }
-        catch (OperationCanceledException) { failure = "Timed out. Check connection."; }
-        catch (FileNotFoundException e) { failure = e.Message; }
-        catch (InvalidDataException e) { failure = e.Message; }
-        catch (IOException) { failure = "Codex stopped. Check installation."; }
-        catch (Exception) { failure = "Check Codex sign-in and connection."; }
-        finally { busy = false; if (!exiting && presence.Running) Render(); }
+        catch (Exception e) { failure = UsageClient.DescribeFailure(e); }
+        finally
+        {
+            busy = false;
+            if (!exiting && presence.Running)
+            {
+                if (path != settings.CodexPath) _ = Refresh();
+                else Render();
+            }
+        }
     }
     string? failure;
     void Render()
     {
         var now = DateTimeOffset.UtcNow;
         bool stale = failure != null || (updated.HasValue && now - updated.Value > TimeSpan.FromSeconds(settings.RefreshSeconds + 35));
-        string lastRead = updated?.ToLocalTime().ToString("h:mm tt") ?? "";
+        string lastRead = updated?.ToLocalTime().ToString("h:mm:ss tt") ?? "";
         string? warning = stale ? (updated == null ? failure : $"Stale · last read {lastRead}") :
-            snapshot?.Blocked == true ? "Usage restricted · open Usage" : null;
+            snapshot?.Blocked == true ? "Usage restricted · open Usage" :
+            (snapshot?.Weekly ?? snapshot?.FiveHour)?.Expired == true ? "Awaiting updated quota" : null;
         if (!preview)
         {
             SelectWindow(snapshot?.ShowWeekly(settings.AlternateWindows, weekly) ?? true);
@@ -275,7 +305,7 @@ public sealed class Widget : Window
             var planName = snapshot?.Plan switch
             {
                 null or "" or "unknown" => "",
-                "prolite" => "Pro Lite",
+                "prolite" => "Pro",
                 "promax" => "Pro Max",
                 var name => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name.Replace('_', ' '))
             };
@@ -290,6 +320,7 @@ public sealed class Widget : Window
         if (snapshot?.Weekly is { Expired: false, Reset: long reset })
             status.Text += $"\nWeekly reset {DateTimeOffset.FromUnixTimeSeconds(reset).ToLocalTime():ddd, MMM d, h:mm tt}";
         if (snapshot?.FiveHour is { Expired: false } fiveHour) status.Text += $"\n5-hour · {fiveHour.DisplayRemaining}% left";
+        AutomationProperties.SetHelpText(this, status.Text);
 
         var percentage = snapshot?.TrayWindow?.DisplayRemaining;
         bool blocked = !stale && snapshot?.Blocked == true;
@@ -326,7 +357,7 @@ public sealed class Widget : Window
         void Paint(DependencyObject d) { if (d is TextBlock t) t.Foreground = foreground; if (d is Button b) b.Foreground = foreground; for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) Paint(VisualTreeHelper.GetChild(d, i)); }
         Paint(border); scope.Opacity = .65; status.Opacity = .65;
     }
-    static void OpenUsage() { try { Process.Start(new ProcessStartInfo("https://chatgpt.com/codex/settings/usage") { UseShellExecute = true }); } catch { } }
+    static void OpenUsage() { try { Process.Start(new ProcessStartInfo(UsageClient.DashboardUrl) { UseShellExecute = true }); } catch { } }
     void ShowSettings()
     {
         var dialog = new Window { Title = "Usage Widget settings", Width = 410, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterScreen, Topmost = true };
@@ -355,6 +386,10 @@ public sealed class Widget : Window
                 {
                     StartupRegistration.Apply(startup.IsChecked == true);
                     settings.StartWithWindows = startup.IsChecked == true;
+                }
+                if (settings.CodexPath != path.Text.Trim())
+                {
+                    snapshot = null; updated = null; nextReset = null; retriedExpiry = false; failure = null;
                 }
                 settings.Theme = (string)theme.SelectedItem; settings.Notifications = notify.IsChecked == true; settings.RefreshSeconds = (int)interval.SelectedItem; settings.CodexPath = path.Text.Trim();
                 settings.DockToTaskbar = dock.IsChecked == true; settings.RotateSeconds = (int)rotation.SelectedItem;
@@ -389,6 +424,6 @@ public sealed class Row
         value.Text = title + " · " + (w == null ? "—" : $"{w.DisplayRemaining}% left");
         bar.Value = w?.Remaining ?? 0;
         bar.Foreground = w == null || warning != null ? Palette.Neutral : Palette.Usage(w.DisplayRemaining);
-        reset.Text = warning ?? (w == null ? "Window unavailable" : $"{100 - w.DisplayRemaining}% used · {w.Countdown}");
+        reset.Text = warning ?? (w == null ? "Window unavailable" : $"{w.DisplayUsed}% used · {w.Countdown}");
     }
 }

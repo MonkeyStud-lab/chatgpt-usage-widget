@@ -12,6 +12,7 @@ namespace UsageWidget;
 public record UsageWindow(double Remaining, long? Reset, int? Minutes)
 {
     public int DisplayRemaining => (int)Math.Floor(Remaining);
+    public int DisplayUsed => 100 - DisplayRemaining;
     public bool Expired => Reset is long r && DateTimeOffset.UtcNow.ToUnixTimeSeconds() >= r;
     public string Countdown => Reset is not long r ? "Reset time unavailable" : FormatCountdown(r, DateTimeOffset.UtcNow);
     public static string FormatCountdown(long reset, DateTimeOffset now)
@@ -32,13 +33,30 @@ public record UsageSnapshot(string Plan, string Account, UsageWindow? FiveHour, 
     public UsageWindow? TrayWindow => (Weekly ?? FiveHour) is { Expired: false } w ? w : null;
     public long? NextReset(long now) => new[] { FiveHour?.Reset, Weekly?.Reset }.Where(t => t > now).Min();
 
+    // For a weekly diagnostic a valid five-hour reading alone isn't a successful check.
+    public (int ExitCode, string Report) WeeklyProbe()
+    {
+        static string Remaining(UsageWindow? window) => window switch
+        {
+            null => "unavailable", { Expired: true } => "expired", _ => window.DisplayRemaining.ToString()
+        };
+        var week = Weekly is { Expired: false } ? Weekly : null;
+        var reset = week?.Reset is long timestamp
+            ? DateTimeOffset.FromUnixTimeSeconds(timestamp).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz")
+            : "unavailable";
+        var plan = string.IsNullOrWhiteSpace(Plan) ? "unknown" : Plan;
+        var report = $"Plan={plan}; 5h remaining={Remaining(FiveHour)}; weekly remaining={Remaining(Weekly)}; " +
+            $"weekly used={week?.DisplayUsed.ToString() ?? "unavailable"}; weekly reset local={reset}; blocked={Blocked}";
+        return (week == null ? 2 : 0, report);
+    }
+
     static string Str(JsonElement e, string k) =>
         e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
 
     static bool Object(JsonElement e, string key, out JsonElement value) =>
         e.TryGetProperty(key, out value) && value.ValueKind == JsonValueKind.Object;
 
-    static JsonElement CodexBucket(JsonElement root)
+    static JsonElement? CodexBucket(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Usage response changed.");
         bool hasMap = Object(root, "rateLimitsByLimitId", out var map);
@@ -51,13 +69,19 @@ public record UsageSnapshot(string Plan, string Account, UsageWindow? FiveHour, 
             var id = Str(legacy, "limitId");
             if (id == "codex" || (id == "" && (!hasMap || !map.EnumerateObject().Any()))) return legacy;
         }
-        throw new InvalidDataException("Work/Codex quota unavailable.");
+        return null;
     }
 
     public static UsageSnapshot Parse(JsonElement root)
     {
-        var bucket = CodexBucket(root);
-        UsageWindow? Read(string key)
+        var selected = CodexBucket(root);
+        var blocked = root.TryGetProperty("ordinaryUsageAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.False;
+        if (selected is not JsonElement bucket)
+        {
+            if (blocked) return new("", Str(root, "accountId"), null, null, true);
+            throw new InvalidDataException("Work/Codex quota unavailable.");
+        }
+        static UsageWindow? Read(JsonElement bucket, string key)
         {
             // TryGet* still throws on JSON null or on a value of the wrong kind.
             if (!Object(bucket, key, out var w) ||
@@ -69,16 +93,63 @@ public record UsageSnapshot(string Plan, string Account, UsageWindow? FiveHour, 
                 rr.TryGetInt64(out var r) && r >= 0 && r <= 253402300799 ? r : null;
             return new(Math.Clamp(100 - used, 0, 100), reset, mins);
         }
-        var windows = new[] { Read("primary"), Read("secondary") };
-        var blocked = root.TryGetProperty("ordinaryUsageAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.False;
-        blocked |= bucket.TryGetProperty("spendControlReached", out var spend) && spend.ValueKind == JsonValueKind.True;
-        blocked |= !string.IsNullOrEmpty(Str(bucket, "rateLimitReachedType"));
+        static bool Restricted(JsonElement bucket) =>
+            (bucket.TryGetProperty("spendControlReached", out var spend) && spend.ValueKind == JsonValueKind.True) ||
+            !string.IsNullOrEmpty(Str(bucket, "rateLimitReachedType"));
+
+        static UsageWindow?[] Windows(JsonElement bucket) => new[] { Read(bucket, "primary"), Read(bucket, "secondary") };
+        var windows = Windows(bucket);
+        blocked |= Restricted(bucket);
+        // Prefer a single complete reading. Never splice windows from two different snapshots.
+        if (!windows.Any(w => w?.Minutes is 300 or 10080) &&
+            Object(root, "rateLimits", out var legacy) && Str(legacy, "limitId") == "codex" && !legacy.Equals(bucket))
+        {
+            bucket = legacy;
+            windows = Windows(bucket);
+            blocked |= Restricted(bucket);
+        }
         return new(Str(bucket, "planType"), Str(root, "accountId"), windows.FirstOrDefault(w => w?.Minutes == 300), windows.FirstOrDefault(w => w?.Minutes == 10080), blocked);
     }
 }
 
 public sealed class UsageClient
 {
+    public const string DashboardUrl = "https://chatgpt.com/settings/usage";
+    static readonly string Version = typeof(UsageClient).Assembly.GetName().Version!.ToString(3);
+
+    // Keep server messages, local file paths and account details out of diagnostics.
+    public static string DescribeFailure(Exception error) => error switch
+    {
+        OperationCanceledException => "Timed out. Check connection.",
+        FileNotFoundException or InvalidDataException => error.Message,
+        UnauthorizedAccessException => "Access denied. Check Codex permissions.",
+        System.ComponentModel.Win32Exception => "Cannot start Codex. Check Settings.",
+        JsonException => "Invalid response from Codex.",
+        IOException => "Codex stopped before returning usage.",
+        _ => "Check Codex sign-in and connection."
+    };
+
+    static string RpcFailure(JsonElement error)
+    {
+        if (error.ValueKind == JsonValueKind.Object)
+        {
+            var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString()! : "";
+            if (message.Contains("sign in", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("login", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("unauthorized", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("not authenticated", StringComparison.OrdinalIgnoreCase))
+                return "Sign in to Codex with ChatGPT.";
+            if (message.Contains("network", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("connection", StringComparison.OrdinalIgnoreCase))
+                return "Could not connect. Check network.";
+            if (error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number &&
+                code.TryGetInt32(out var value) && value is -32601 or -32602)
+                return "Update Codex to read usage.";
+        }
+        return "Check Codex sign-in and connection.";
+    }
+
     static string? BundledExecutable(string folder)
     {
         try
@@ -151,24 +222,37 @@ public sealed class UsageClient
                 {
                     var line = await process.StandardOutput.ReadLineAsync(token);
                     token.ThrowIfCancellationRequested();
-                    if (line == null) throw new IOException("Codex exited before returning usage.");
+                    if (line == null) throw new InvalidDataException(id == 1
+                        ? "Codex failed to start. Check access." : "Codex stopped before returning usage.");
                     using var doc = JsonDocument.Parse(line);
                     var msg = doc.RootElement;
                     if (msg.ValueKind != JsonValueKind.Object || msg.TryGetProperty("method", out _) ||
                         !msg.TryGetProperty("id", out var responseId) || responseId.ValueKind != JsonValueKind.Number ||
                         !responseId.TryGetInt32(out var number) || number != id) continue;
-                    if (msg.TryGetProperty("error", out _)) throw new InvalidDataException("Check Codex sign-in and connection.");
+                    if (msg.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+                        throw new InvalidDataException(RpcFailure(error));
                     if (!msg.TryGetProperty("result", out var result)) throw new InvalidDataException("Usage response changed.");
                     return result.Clone();
                 }
             }
-            await Call(1, "initialize", new { clientInfo = new { name = "custom_usage_widget", title = "Usage Widget", version = "1.4.0" } });
-            await process.StandardInput.WriteLineAsync("{\"method\":\"initialized\"}");
+            await Call(1, "initialize", new { clientInfo = new { name = "custom_usage_widget", title = "Usage Widget", version = Version } });
+            await process.StandardInput.WriteLineAsync("{\"method\":\"initialized\"}".AsMemory(), token);
             var result = await Call(2, "account/rateLimits/read", new { excludeResetCreditDetails = true });
-            return UsageSnapshot.Parse(result);
+            var snapshot = UsageSnapshot.Parse(result);
+            if (!snapshot.Blocked && snapshot.Weekly == null && snapshot.FiveHour == null)
+                throw new InvalidDataException("No supported usage window returned.");
+            return snapshot;
         }
+        catch (IOException) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
         finally
         {
+            // EOF lets Codex close its state database normally. Keep a short bound for stuck helpers.
+            try
+            {
+                process.StandardInput.Close();
+                await process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(1), token);
+            }
+            catch (Exception e) when (e is OperationCanceledException or IOException or TimeoutException) { }
             timeout.Cancel();
             try { await drain.WaitAsync(TimeSpan.FromSeconds(1)); }
             catch (Exception e) when (e is OperationCanceledException or IOException or TimeoutException) { }
@@ -230,13 +314,26 @@ public sealed class AppPresenceState
 
 public static class Alerts
 {
+    // The server's absolute reset time can move by a second between consecutive reads.
+    // Compare timestamps directly so a move across a minute boundary is harmless.
+    static bool AlreadySent(Settings settings, string prefix, long reset, int threshold)
+    {
+        string suffix = $":{threshold}";
+        return settings.SentAlerts.Any(key => key != null && key.Length > prefix.Length + suffix.Length &&
+            key.StartsWith(prefix, StringComparison.Ordinal) && key.EndsWith(suffix, StringComparison.Ordinal) &&
+            long.TryParse(key.AsSpan(prefix.Length, key.Length - prefix.Length - suffix.Length), out var previous) &&
+            previous >= reset - 5 && previous <= reset + 5);
+    }
+
     public static IEnumerable<int> Evaluate(Settings settings, UsageSnapshot snapshot, UsageWindow? window, string name)
     {
-        if (!settings.Notifications || window == null || window.Expired || window.Reset == null || string.IsNullOrEmpty(snapshot.Account)) yield break;
+        if (!settings.Notifications || window == null || window.Expired || window.Reset is not long reset || string.IsNullOrEmpty(snapshot.Account)) yield break;
+        var prefix = $"{snapshot.Account}:{name}:";
         foreach (var threshold in new[] { 25, 10, 5 })
         {
-            var key = $"{snapshot.Account}:{name}:{window.Reset}:{threshold}";
-            if (window.Remaining <= threshold && !settings.SentAlerts.Contains(key)) { settings.SentAlerts.Add(key); yield return threshold; }
+            if (window.DisplayRemaining > threshold || AlreadySent(settings, prefix, reset, threshold)) continue;
+            settings.SentAlerts.Add($"{prefix}{reset}:{threshold}");
+            yield return threshold;
         }
     }
 }
