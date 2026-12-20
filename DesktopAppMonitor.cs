@@ -22,7 +22,11 @@ public sealed class DesktopAppMonitor
             if (owner == processId) return true;
         }
         window = IntPtr.Zero;
-        var processes = Process.GetProcessesByName("ChatGPT");
+        return HasWindow("ChatGPT") || HasWindow("chatgpt-desktop") || HasWindow("Codex");
+    }
+    bool HasWindow(string name)
+    {
+        var processes = Process.GetProcessesByName(name);
         try
         {
             foreach (var process in processes)

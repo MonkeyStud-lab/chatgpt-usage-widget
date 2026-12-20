@@ -22,6 +22,42 @@ public static class SelfTests
             Check(s.Plan == "plus" && s.FiveHour?.Remaining == 71 && s.Weekly?.Remaining == 95, "Remaining / plan parsing");
             var mapped = Parse("{\"rateLimits\":{},\"rateLimitsByLimitId\":{\"codex\":" + bucket + "}}");
             Check(mapped.FiveHour?.Remaining == 71, "Multi-bucket priority");
+            var primaryWeek = Parse("""
+                {"rateLimitsByLimitId":{"codex":{"planType":"prolite","primary":{
+                  "usedPercent":19,"windowDurationMins":10080,"resetsAt":null},"secondary":null}}}
+                """);
+            Check(primaryWeek.Weekly is { Remaining: 81, Reset: null } && primaryWeek.FiveHour == null, "Weekly-only primary and nullable reset");
+            Check(!primaryWeek.CanRotate && primaryWeek.ShowWeekly(true, false), "Skip a missing five-hour row");
+            Check(primaryWeek.Weekly?.Countdown == "Reset time unavailable", "A null reset is not the Unix epoch");
+            Check(primaryWeek.NextReset(0) == null, "No reset timer without a timestamp");
+            var partial = Parse("""
+                {"rateLimitsByLimitId":{},"rateLimits":{"limitId":"codex",
+                    "primary":{"usedPercent":null,"windowDurationMins":300},
+                    "secondary":{"usedPercent":12.25,"windowDurationMins":10080,"resetsAt":"unknown"}}}
+                """);
+            Check(partial.FiveHour == null && partial.Weekly is { Remaining: 87.75, Reset: null }, "Malformed sibling and empty map preserve legacy week");
+            Check(partial.TrayWindow?.DisplayRemaining == 87, "Fractional quota rounds down consistently");
+            var unknownWindow = Parse("""
+                {"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":null},
+                    "secondary":{"usedPercent":100,"windowDurationMins":10080}}}
+                """);
+            Check(unknownWindow.FiveHour == null && unknownWindow.Weekly?.Remaining == 0, "Null duration cannot hide an exhausted week");
+            Check(Parse("""{"rateLimits":{"primary":{"usedPercent":"0","windowDurationMins":10080}}}""").Weekly == null, "Incorrect percentage type is unavailable");
+            bool wrongBucket = false;
+            try { Parse("""{"rateLimitsByLimitId":{"other":{}},"rateLimits":{"limitId":"other"}}"""); }
+            catch (InvalidDataException) { wrongBucket = true; }
+            Check(wrongBucket, "Never substitute a different quota");
+            Check(s.CanRotate && s.ShowWeekly(false, false) && !s.ShowWeekly(true, false), "Weekly pinned unless rotation is enabled");
+            Check(s.TrayWindow == s.Weekly, "Tray follows weekly even when five-hour remaining is lower");
+            var justFive = s with { Weekly = null };
+            Check(!justFive.ShowWeekly(false, true) && justFive.TrayWindow == s.FiveHour, "Clearly labeled five-hour fallback");
+            var expired = s with { Weekly = s.Weekly! with { Reset = 1 } };
+            Check(!expired.CanRotate && expired.TrayWindow == null, "Expired week cannot stay in the tray or rotate");
+            Check(expired.NextReset(1) == future && expired.NextReset(future) == null, "A passed reset cannot trigger a polling loop");
+            Check((s with { Weekly = s.Weekly! with { Reset = future - 1 } }).NextReset(1) == future - 1, "Poll again at earliest reset");
+            var defaults = JsonSerializer.Deserialize<Settings>("""{"RefreshSeconds":120,"RotateSeconds":8}""")!;
+            Check(!defaults.OnlyWhenDesktopOpen && !defaults.AlternateWindows && defaults.RefreshSeconds == 120, "Migrate old settings to pinned standalone mode");
+            Check(new Settings().RefreshSeconds == 60, "New settings refresh every minute");
             Check(Parse("{\"rateLimits\":{}}").FiveHour == null, "Missing data cannot become zero or 100");
             Check(Parse("{\"ordinaryUsageAllowed\":false,\"rateLimits\":" + bucket + "}").Blocked, "Restriction must survive nonzero remaining quota");
             Check(Parse("{\"rateLimits\":{\"primary\":{\"usedPercent\":130,\"windowDurationMins\":300}}}").FiveHour?.Remaining == 0, "Clamp percent");
@@ -53,7 +89,7 @@ public static class SelfTests
             Check(WindowPlacement.Resolve(saved, monitors, "primary", 344, 44) == point, "Reconnected monitor restores original preference");
             Check(WindowPlacement.Resolve(new SavedPlacement("left", 1900, 2000), monitors, "primary", 344, 44) == new System.Drawing.Point(-344, 1036), "Clamp after resolution reduction");
             Check(WindowPlacement.Resolve(new SavedPlacement("left", -50, -50), monitors, "primary", 344, 44) == new System.Drawing.Point(-1920, 0), "Clamp negative monitor offsets");
-            File.WriteAllText(args.Last(), $"PASS: {count} meaningful usage / threshold tests"); return 0;
+            File.WriteAllText(args.Last(), $"PASS: {count} usage, display, settings, alert and placement checks"); return 0;
         }
         catch (Exception e) { File.WriteAllText(args.Last(), "FAIL: " + e.Message); return 1; }
     }
